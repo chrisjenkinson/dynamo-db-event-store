@@ -15,6 +15,8 @@ use Broadway\EventStore\Management\Criteria;
 
 final class DynamoDbEventStore implements DynamoDbEventStoreInterface
 {
+    private const MAX_APPEND_ATTEMPTS = 4;
+
     public function __construct(
         private readonly DynamoDbClient $client,
         private readonly InputBuilder $inputBuilder,
@@ -74,9 +76,9 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
 
         $events = $eventStream->getIterator();
         $eventCount = $events->count();
-        $transactionSize = $eventCount + count($actions);
+        $transactionSize = $eventCount + count($actions) + 1;
         if ($transactionSize > 100) {
-            throw new \LengthException('A DynamoDB transaction cannot contain more than 100 actions.');
+            throw new \LengthException('A DynamoDB append allows at most 99 event and caller actions plus the counter update.');
         }
 
         if (0 === $eventCount) {
@@ -87,39 +89,57 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
             return;
         }
 
-        $lastReservedPosition = (int) $this->client
-            ->updateItem($this->inputBuilder->buildReserveGlobalPositionsInput($this->table, $eventCount))
-            ->getAttributes()['Value']
-            ->getN();
-
-        $position = $lastReservedPosition - $eventCount + 1;
-
-        $transactItems = [];
-
+        $normalizedEvents = [];
         foreach ($events as $domainMessage) {
-            $normalized                   = $this->domainMessageNormalizer->normalize($domainMessage);
-            $normalized['globalPosition'] = $position++;
-            $normalized['feed']           = 'all';
-            $transactItems[]              = $this->inputBuilder->buildTransactPutItem($this->table, $normalized);
+            $normalizedEvents[] = $this->domainMessageNormalizer->normalize($domainMessage);
         }
 
-        foreach ($actions as $action) {
-            $transactItems[] = $action;
-        }
+        for ($attempt = 1; ; ++$attempt) {
+            $counter = $this->client->getItem($this->inputBuilder->buildReadGlobalCounterInput($this->table))->getItem();
+            $value = ($counter['Value'] ?? null)?->getN();
+            $current = null === $value ? null : (int) $value;
+            $position = $current ?? 0;
+            $transactItems = [];
 
-        try {
-            $this->client->transactWriteItems($this->inputBuilder->buildTransactWriteItemsInput($transactItems))->resolve();
-        } catch (TransactionCanceledException $exception) {
-            $reasons = $exception->getCancellationReasons();
-            if (count($reasons) === $transactionSize) {
-                for ($index = 0; $index < $eventCount; ++$index) {
-                    if ('ConditionalCheckFailed' === $reasons[$index]->getCode()) {
-                        throw new DuplicatePlayheadException($eventStream, $exception);
-                    }
-                }
+            foreach ($normalizedEvents as $event) {
+                $event['globalPosition'] = ++$position;
+                $event['feed'] = 'all';
+                $transactItems[] = $this->inputBuilder->buildTransactPutItem($this->table, $event);
             }
 
-            throw $exception;
+            $transactItems = [
+                ...$transactItems,
+                ...$actions,
+                $this->inputBuilder->buildAdvanceGlobalCounter($this->table, $current, $position),
+            ];
+
+            try {
+                $this->client->transactWriteItems($this->inputBuilder->buildTransactWriteItemsInput($transactItems))->resolve();
+
+                return;
+            } catch (TransactionCanceledException $exception) {
+                $reasons = $exception->getCancellationReasons();
+                if (count($reasons) !== $transactionSize) {
+                    throw $exception;
+                }
+
+                $counterIndex = $transactionSize - 1;
+                $counterCode = $reasons[$counterIndex]->getCode();
+                $counterOnly = 'ConditionalCheckFailed' === $counterCode || 'TransactionConflict' === $counterCode;
+                for ($index = 0; $index < $counterIndex; ++$index) {
+                    $code = $reasons[$index]->getCode();
+                    if ($index < $eventCount && 'ConditionalCheckFailed' === $code) {
+                        throw new DuplicatePlayheadException($eventStream, $exception);
+                    }
+                    $counterOnly = $counterOnly && 'None' === $code;
+                }
+
+                if (!$counterOnly || $attempt >= self::MAX_APPEND_ATTEMPTS) {
+                    throw $exception;
+                }
+
+                usleep(random_int(0, 1000 << ($attempt - 1)));
+            }
         }
     }
 

@@ -82,7 +82,7 @@ The event store automatically creates a DynamoDB table with the following struct
 Additional attributes written to each event row:
 
 - **Feed** (String) - Always `all`; used as the partition key of the global replay index
-- **GlobalPosition** (Number) - Monotonically increasing, assigned atomically at append time
+- **GlobalPosition** (Number) - Monotonically increasing, assigned in the same transaction as the event
 
 A Global Secondary Index (`Feed-GlobalPosition-index`) on `Feed` (HASH) + `GlobalPosition` (RANGE) enables ordered cross-aggregate replay.
 
@@ -131,10 +131,10 @@ publication cannot roll back the committed writes.
 
 If the decorated stream is empty and preparation supplies actions, the save
 throws `LogicException`. An empty stream without actions writes nothing and
-does not call the acknowledgement. The combined list can contain at most 100
-event and caller actions; larger appends throw `LengthException` before any
-DynamoDB write. The transaction must target distinct items in the same AWS
-account and Region.
+does not call the acknowledgement. DynamoDB allows 100 actions. The counter
+update uses one action, leaving at most 99 event and caller actions. Larger
+appends throw `LengthException` before any DynamoDB write. The transaction must
+target distinct items in the same AWS account and Region.
 
 A rejected transaction does not acknowledge or publish. Only a cancellation
 reason that identifies a failed event put condition is translated to
@@ -161,7 +161,7 @@ use Broadway\EventStore\Management\Criteria;
 $eventStore->visitEvents(new Criteria(), $eventVisitor);
 ```
 
-Events are visited in `GlobalPosition` order, so cross-aggregate replay reflects the exact interleaving in which events were appended.
+Events visible in the replay index are visited in `GlobalPosition` order.
 
 #### Load Replay Pages
 
@@ -182,7 +182,25 @@ $hasMore    = $page->hasMore();
 
 ## Replay Ordering
 
-Aggregate streams are ordered by `Playhead`. Cross-aggregate replay (`visitEvents`, `loadReplayPageAfterGlobalPosition`) uses `GlobalPosition`, assigned atomically per append batch and stored in a DynamoDB Global Secondary Index. Events are always visited in the order they were committed, regardless of aggregate ID.
+Aggregate streams are ordered by `Playhead`. Each append reads the counter
+with a strongly consistent base-table read and updates it conditionally in the
+same transaction as the event puts and any additional actions. An aborted
+append does not advance the counter. If DynamoDB reports a failed condition or
+overlapping transaction on the counter and no other action failed, the append
+retries from a fresh read, with at most four attempts in total.
+
+Global positions reflect base-table transaction commit order once all event
+writers use this allocation path in the same AWS Region and all in-flight
+legacy appends have finished.
+Pause and drain old writers before resuming writes with the new version if you
+need the guarantee immediately. The counter key and stored events are unchanged;
+existing positions and historical gaps are not repaired. Event writers also need
+`dynamodb:GetItem` access to read the counter item.
+
+Cross-aggregate replay uses the eventually consistent `Feed-GlobalPosition-index`.
+A higher position can become visible before a lower one. A live replay that
+advances its checkpoint past a not-yet-visible event can still miss that event.
+This is not a gap-free live replay guarantee.
 
 ## Read Consistency
 

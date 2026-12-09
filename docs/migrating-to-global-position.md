@@ -7,11 +7,11 @@ This guide covers how to migrate an existing DynamoDB event store table to the s
 Each event row now has two additional attributes:
 
 - **`Feed`** (String) — always `'all'`; the hash key of the global replay index
-- **`GlobalPosition`** (Number) — a monotonically increasing counter assigned atomically at append time
+- **`GlobalPosition`** (Number): a monotonically increasing position written with each event
 
-A Global Secondary Index (`Feed-GlobalPosition-index`) on `(Feed, GlobalPosition)` enables `visitEvents` to return events in the order they were committed and `loadReplayPageAfterGlobalPosition` to resume ordered replay from a checkpoint.
+A Global Secondary Index (`Feed-GlobalPosition-index`) on `(Feed, GlobalPosition)` supports ordered replay of visible events and checkpoint-based resumption. The index is eventually consistent. See [Replay Ordering](../README.md#replay-ordering) for the distinction between base-table commit order and live replay visibility.
 
-A special counter item (`Id=_counter, Playhead=0`) is maintained in the same table to allocate `GlobalPosition` ranges atomically.
+The counter item (`Id=_counter, Playhead=0`) records the last assigned position. New appends update it in the transaction that writes the events. Existing positions remain unchanged.
 
 Existing rows without `Feed` and `GlobalPosition` will not appear in the GSI and will therefore be skipped by `visitEvents` and `loadReplayPageAfterGlobalPosition`.
 
@@ -247,7 +247,7 @@ Modify the existing table without a full replay. Avoids a cutover window but req
    });
    ```
 
-4. **Second pass — update each item** in sorted order to add `Feed` and `GlobalPosition`. Positions start at 1 to match the behaviour of `append()`, which uses `ADD` on a counter that DynamoDB initialises to 0, so the first increment returns 1. The condition `attribute_not_exists(GlobalPosition)` makes each write a no-op if the item was already updated, so the script is safe to re-run after an interruption:
+4. **Second pass: update each item** in sorted order to add `Feed` and `GlobalPosition`. Positions start at 1, as in `append()` on an empty table. The condition `attribute_not_exists(GlobalPosition)` makes each write a no-op if the item was already updated, so the script is safe to re-run after an interruption:
 
    ```php
    foreach ($sortKeys as $index => $key) {
