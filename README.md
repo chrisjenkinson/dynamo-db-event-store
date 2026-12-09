@@ -189,13 +189,17 @@ append does not advance the counter. If DynamoDB reports a failed condition or
 overlapping transaction on the counter and no other action failed, the append
 retries from a fresh read, with at most four attempts in total.
 
-Global positions reflect base-table transaction commit order once all event
-writers use this allocation path in the same AWS Region and all in-flight
-legacy appends have finished.
-Pause and drain old writers before resuming writes with the new version if you
-need the guarantee immediately. The counter key and stored events are unchanged;
-existing positions and historical gaps are not repaired. Event writers also need
-`dynamodb:GetItem` access to read the counter item.
+To upgrade an existing installation, pause legacy writers and wait for their
+in-flight appends to finish before resuming writes on the new version. Do not
+run both allocators against the same counter: DynamoDB can reject a legacy
+counter update that overlaps a new transaction, even for unrelated aggregates.
+Grant event writers `dynamodb:GetItem` access for the counter read before
+resuming writes.
+
+Global positions reflect base-table transaction commit order only once all
+writers use the new allocation path in the same AWS Region and all in-flight
+legacy appends have finished. The counter key and stored events are unchanged.
+Existing positions and historical gaps are not repaired.
 
 Cross-aggregate replay uses the eventually consistent `Feed-GlobalPosition-index`.
 A higher position can become visible before a lower one. A live replay that

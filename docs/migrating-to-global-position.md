@@ -300,7 +300,7 @@ Modify the existing table without a full replay. Avoids a cutover window but req
    }
    ```
 
-6. **Resume writes.** New appends will call `ADD` on the counter, receiving the next available position.
+6. **Resume writes with the new version.** Make sure all legacy writers have stopped and their appends have finished. Each new append conditionally advances the counter in the transaction that writes its events. See [Replay Ordering](../README.md#replay-ordering) for the cutover requirements.
 
 ---
 
