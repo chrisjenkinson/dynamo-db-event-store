@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace chrisjenkinson\DynamoDbEventStore;
 
 use AsyncAws\DynamoDb\DynamoDbClient;
-use AsyncAws\DynamoDb\Exception\ConditionalCheckFailedException;
 use AsyncAws\DynamoDb\Exception\TransactionCanceledException;
+use AsyncAws\DynamoDb\ValueObject\TransactWriteItem;
 use Broadway\Domain\DomainEventStream;
 use Broadway\EventStore\EventStreamNotFoundException;
 use Broadway\EventStore\EventVisitor;
@@ -61,34 +61,65 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
 
     public function append($id, DomainEventStream $eventStream): void
     {
+        $this->appendWithTransaction($id, $eventStream, []);
+    }
+
+    /**
+     * @param mixed $id
+     * @param list<TransactWriteItem> $actions
+     */
+    public function appendWithTransaction($id, DomainEventStream $eventStream, array $actions): void
+    {
         $id = (string) $id;
 
-        $events = iterator_to_array($eventStream);
+        $events = $eventStream->getIterator();
+        $eventCount = $events->count();
+        $transactionSize = $eventCount + count($actions);
+        if ($transactionSize > 100) {
+            throw new \LengthException('A DynamoDB transaction cannot contain more than 100 actions.');
+        }
 
-        if ([] === $events) {
+        if (0 === $eventCount) {
+            if ([] !== $actions) {
+                throw new \LogicException('Cannot append transaction actions without events.');
+            }
+
             return;
         }
 
         $lastReservedPosition = (int) $this->client
-            ->updateItem($this->inputBuilder->buildReserveGlobalPositionsInput($this->table, count($events)))
+            ->updateItem($this->inputBuilder->buildReserveGlobalPositionsInput($this->table, $eventCount))
             ->getAttributes()['Value']
             ->getN();
 
-        $firstPosition = $lastReservedPosition - count($events) + 1;
+        $position = $lastReservedPosition - $eventCount + 1;
 
         $transactItems = [];
 
-        foreach ($events as $index => $domainMessage) {
+        foreach ($events as $domainMessage) {
             $normalized                   = $this->domainMessageNormalizer->normalize($domainMessage);
-            $normalized['globalPosition'] = $firstPosition + $index;
+            $normalized['globalPosition'] = $position++;
             $normalized['feed']           = 'all';
             $transactItems[]              = $this->inputBuilder->buildTransactPutItem($this->table, $normalized);
         }
 
+        foreach ($actions as $action) {
+            $transactItems[] = $action;
+        }
+
         try {
-            $this->client->transactWriteItems($this->inputBuilder->buildTransactWriteItemsInput($transactItems));
-        } catch (ConditionalCheckFailedException | TransactionCanceledException $e) {
-            throw new DuplicatePlayheadException($eventStream, $e);
+            $this->client->transactWriteItems($this->inputBuilder->buildTransactWriteItemsInput($transactItems))->resolve();
+        } catch (TransactionCanceledException $exception) {
+            $reasons = $exception->getCancellationReasons();
+            if (count($reasons) === $transactionSize) {
+                for ($index = 0; $index < $eventCount; ++$index) {
+                    if ('ConditionalCheckFailed' === $reasons[$index]->getCode()) {
+                        throw new DuplicatePlayheadException($eventStream, $exception);
+                    }
+                }
+            }
+
+            throw $exception;
         }
     }
 

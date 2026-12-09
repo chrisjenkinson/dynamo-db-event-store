@@ -7,15 +7,11 @@ namespace chrisjenkinson\DynamoDbEventStore\Tests;
 use AsyncAws\Core\Configuration;
 use AsyncAws\DynamoDb\DynamoDbClient;
 use AsyncAws\DynamoDb\Exception\TransactionCanceledException;
-use AsyncAws\DynamoDb\Input\TransactWriteItemsInput;
-use AsyncAws\DynamoDb\Result\TransactWriteItemsOutput;
-use AsyncAws\DynamoDb\Result\UpdateItemOutput;
 use AsyncAws\DynamoDb\ValueObject\AttributeValue;
 use Broadway\Domain\DomainEventStream;
 use Broadway\Domain\DomainMessage;
 use Broadway\Domain\Metadata;
 use Broadway\EventStore\EventStreamNotFoundException;
-use Broadway\EventStore\Exception\DuplicatePlayheadException;
 use Broadway\EventStore\Testing\EventStoreTest;
 use Broadway\Serializer\SimpleInterfaceSerializer;
 use chrisjenkinson\DynamoDbEventStore\DomainMessageNormalizer;
@@ -23,10 +19,14 @@ use chrisjenkinson\DynamoDbEventStore\DynamoDbEventStore;
 use chrisjenkinson\DynamoDbEventStore\InputBuilder;
 use chrisjenkinson\DynamoDbEventStore\JsonDecoder;
 use chrisjenkinson\DynamoDbEventStore\JsonEncoder;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 
 final class DynamoDbEventStoreTest extends EventStoreTest
 {
     private TestAggregateId $aggregateId;
+
+    private DynamoDbClient $client;
 
     /**
      * @dataProvider idDataProvider
@@ -43,61 +43,40 @@ final class DynamoDbEventStoreTest extends EventStoreTest
 
     public function test_it_persists_global_position_metadata_for_each_event(): void
     {
-        $capturedTransactItems = [];
-
-        $updateOutput = $this->createStub(UpdateItemOutput::class);
-        $updateOutput->method('getAttributes')->willReturn([
-            'Value' => new AttributeValue([
-                'N' => '1',
-            ]),
-        ]);
-
-        $client = $this->createStub(DynamoDbClient::class);
-        $client->method('updateItem')->willReturn($updateOutput);
-        $client->method('transactWriteItems')->willReturnCallback(
-            function ($input) use (&$capturedTransactItems): TransactWriteItemsOutput {
-                $capturedTransactItems = TransactWriteItemsInput::create($input)->getTransactItems();
-
-                return $this->createStub(TransactWriteItemsOutput::class);
-            }
-        );
-
-        $eventStore = $this->createEventStoreWithClient($client);
-
-        $eventStore->append($this->aggregateId, new DomainEventStream([
+        $this->eventStore->append($this->aggregateId, new DomainEventStream([
             $this->buildDomainMessage(0),
             $this->buildDomainMessage(1),
         ]));
 
-        $firstPut  = $capturedTransactItems[0]->getPut();
-        $secondPut = $capturedTransactItems[1]->getPut();
+        foreach ([0 => '1', 1 => '2'] as $playhead => $position) {
+            $item = $this->client->getItem([
+                'TableName' => 'table',
+                'Key' => [
+                    'Id' => new AttributeValue(['S' => (string) $this->aggregateId]),
+                    'Playhead' => new AttributeValue(['N' => (string) $playhead]),
+                ],
+                'ConsistentRead' => true,
+            ])->getItem();
 
-        self::assertNotNull($firstPut);
-        self::assertNotNull($secondPut);
-
-        self::assertSame('all', $firstPut->getItem()['Feed']->getS());
-        self::assertSame('0', $firstPut->getItem()['GlobalPosition']->getN());
-        self::assertSame('1', $secondPut->getItem()['GlobalPosition']->getN());
+            self::assertSame('all', $item['Feed']->getS());
+            self::assertSame($position, $item['GlobalPosition']->getN());
+        }
     }
 
-    public function test_it_translates_transaction_conflicts_to_duplicate_playhead(): void
+    public function test_it_does_not_translate_a_cancellation_without_reasons_to_duplicate_playhead(): void
     {
-        $updateOutput = $this->createStub(UpdateItemOutput::class);
-        $updateOutput->method('getAttributes')->willReturn([
-            'Value' => new AttributeValue([
-                'N' => '0',
-            ]),
+        $http = new MockHttpClient([
+            new MockResponse('{"Attributes":{"Value":{"N":"1"}}}'),
+            new MockResponse('{"__type":"TransactionCanceledException","message":"unclassified"}', ['http_code' => 400]),
         ]);
-
-        $client = $this->createStub(DynamoDbClient::class);
-        $client->method('updateItem')->willReturn($updateOutput);
-        /** @var TransactionCanceledException $transactionException */
-        $transactionException = (new \ReflectionClass(TransactionCanceledException::class))->newInstanceWithoutConstructor();
-        $client->method('transactWriteItems')->willThrowException($transactionException);
-
+        $client = new DynamoDbClient([
+            'region' => 'us-east-1',
+            'accessKeyId' => 'fake',
+            'accessKeySecret' => 'fake',
+        ], null, $http);
         $eventStore = $this->createEventStoreWithClient($client);
 
-        $this->expectException(DuplicatePlayheadException::class);
+        $this->expectException(TransactionCanceledException::class);
 
         $eventStore->append($this->aggregateId, new DomainEventStream([
             $this->buildDomainMessage(0),
@@ -108,13 +87,13 @@ final class DynamoDbEventStoreTest extends EventStoreTest
     {
         $this->aggregateId = new TestAggregateId('aggregate-id');
 
-        $client = new DynamoDbClient(Configuration::create([
+        $this->client = new DynamoDbClient(Configuration::create([
             'endpoint'        => (string) getenv('DYNAMODB_ENDPOINT'),
             'accessKeyId'     => (string) getenv('DYNAMODB_ACCESS_KEY_ID'),
             'accessKeySecret' => (string) getenv('DYNAMODB_SECRET_ACCESS_KEY'),
         ]));
 
-        $this->eventStore = $this->createEventStoreWithClient($client, true);
+        $this->eventStore = $this->createEventStoreWithClient($this->client, true);
     }
 
     private function createEventStoreWithClient(DynamoDbClient $client, bool $createTable = false): DynamoDbEventStore
