@@ -100,6 +100,49 @@ $eventStream = new DomainEventStream([
 $eventStore->append($aggregateId, $eventStream);
 ```
 
+#### Save an Aggregate with Additional DynamoDB Actions
+
+Use `TransactionalEventSourcingRepository` with the same event bus, aggregate
+class, factory, and decorators you would pass to Broadway. Its ordinary
+`load()` and `save()` methods still use Broadway.
+
+```php
+use Broadway\Domain\DomainEventStream;
+use chrisjenkinson\DynamoDbEventStore\TransactionalEventSourcingRepository;
+
+$repository = new TransactionalEventSourcingRepository(
+    $eventStore, $eventBus, MyAggregate::class, $aggregateFactory, $decorators
+);
+
+$repository->saveWithTransaction(
+    $aggregate,
+    fn (DomainEventStream $stream) => $projectionWrites->prepareActions($stream),
+    fn () => $projectionWrites->confirmCommitted()
+);
+```
+
+Pass a list of Async AWS `TransactWriteItem` objects directly if you already
+have the actions. Otherwise, the preparation callback receives the exact
+stream after Broadway's decorators run. Prepare or stage the actions without
+executing them. The optional acknowledgement runs after DynamoDB confirms the
+transaction and before Broadway publishes the stream. Use it only for local
+bookkeeping and do not throw from it. A failure in acknowledgement or
+publication cannot roll back the committed writes.
+
+If the decorated stream is empty and preparation supplies actions, the save
+throws `LogicException`. An empty stream without actions writes nothing and
+does not call the acknowledgement. The combined list can contain at most 100
+event and caller actions; larger appends throw `LengthException` before any
+DynamoDB write. The transaction must target distinct items in the same AWS
+account and Region.
+
+A rejected transaction does not acknowledge or publish. Only a cancellation
+reason that identifies a failed event put condition is translated to
+Broadway's `DuplicatePlayheadException`. Caller condition failures and
+unclassified cancellations remain DynamoDB errors. Broadway drains the
+aggregate's uncommitted events before appending; after a failed save, recover
+using a fresh aggregate rather than saving the same instance again.
+
 #### Load Events
 
 ```php
