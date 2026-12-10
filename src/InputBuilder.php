@@ -7,11 +7,11 @@ namespace chrisjenkinson\DynamoDbEventStore;
 use AsyncAws\DynamoDb\Input\CreateTableInput;
 use AsyncAws\DynamoDb\Input\DeleteTableInput;
 use AsyncAws\DynamoDb\Input\DescribeTableInput;
+use AsyncAws\DynamoDb\Input\GetItemInput;
 use AsyncAws\DynamoDb\Input\PutItemInput;
 use AsyncAws\DynamoDb\Input\QueryInput;
 use AsyncAws\DynamoDb\Input\ScanInput;
 use AsyncAws\DynamoDb\Input\TransactWriteItemsInput;
-use AsyncAws\DynamoDb\Input\UpdateItemInput;
 use AsyncAws\DynamoDb\ValueObject\AttributeDefinition;
 use AsyncAws\DynamoDb\ValueObject\AttributeValue;
 use AsyncAws\DynamoDb\ValueObject\GlobalSecondaryIndex;
@@ -19,6 +19,7 @@ use AsyncAws\DynamoDb\ValueObject\KeySchemaElement;
 use AsyncAws\DynamoDb\ValueObject\Projection;
 use AsyncAws\DynamoDb\ValueObject\Put;
 use AsyncAws\DynamoDb\ValueObject\TransactWriteItem;
+use AsyncAws\DynamoDb\ValueObject\Update;
 
 final class InputBuilder
 {
@@ -128,29 +129,41 @@ final class InputBuilder
         ]);
     }
 
-    public function buildReserveGlobalPositionsInput(string $tableName, int $count): UpdateItemInput
+    public function buildReadGlobalCounterInput(string $tableName): GetItemInput
     {
-        return new UpdateItemInput([
+        return new GetItemInput([
             'TableName' => $tableName,
-            'Key'       => [
-                'Id' => new AttributeValue([
-                    'S' => '_counter',
-                ]),
-                'Playhead' => new AttributeValue([
-                    'N' => '0',
-                ]),
-            ],
-            'UpdateExpression'         => 'ADD #v :inc',
-            'ExpressionAttributeNames' => [
-                '#v' => 'Value',
-            ],
-            'ExpressionAttributeValues' => [
-                ':inc' => new AttributeValue([
-                    'N' => (string) $count,
-                ]),
-            ],
-            'ReturnValues' => 'UPDATED_NEW',
+            'Key' => $this->globalCounterKey(),
+            'ConsistentRead' => true,
         ]);
+    }
+
+    public function buildAdvanceGlobalCounter(string $tableName, ?int $current, int $next): TransactWriteItem
+    {
+        $values = [':next' => new AttributeValue(['N' => (string) $next])];
+        if (null !== $current) {
+            $values[':current'] = new AttributeValue(['N' => (string) $current]);
+        }
+
+        return new TransactWriteItem([
+            'Update' => new Update([
+                'TableName' => $tableName,
+                'Key' => $this->globalCounterKey(),
+                'UpdateExpression' => 'SET #value = :next',
+                'ConditionExpression' => null === $current ? 'attribute_not_exists(#value)' : '#value = :current',
+                'ExpressionAttributeNames' => ['#value' => 'Value'],
+                'ExpressionAttributeValues' => $values,
+            ]),
+        ]);
+    }
+
+    /** @return array<string, AttributeValue> */
+    private function globalCounterKey(): array
+    {
+        return [
+            'Id' => new AttributeValue(['S' => '_counter']),
+            'Playhead' => new AttributeValue(['N' => '0']),
+        ];
     }
 
     /**

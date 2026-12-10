@@ -116,6 +116,7 @@ final class TransactionalEventSourcingRepositoryTest extends TestCase
         }
 
         self::assertSame([], $this->read(self::EVENTS, 'aggregate'));
+        self::assertSame([], $this->read(self::EVENTS, '_counter'));
         self::assertSame([], $this->read(self::PROJECTIONS, 'new'));
         self::assertSame('old', $this->read(self::PROJECTIONS, 'existing')['State']->getS());
     }
@@ -133,6 +134,7 @@ final class TransactionalEventSourcingRepositoryTest extends TestCase
         }
 
         self::assertSame([], $this->read(self::PROJECTIONS, 'new'));
+        self::assertSame('1', $this->read(self::EVENTS, '_counter')['Value']->getN());
     }
 
     public function test_empty_append_rejects_actions_from_the_preparation_callback(): void
@@ -169,8 +171,8 @@ final class TransactionalEventSourcingRepositoryTest extends TestCase
     /** @return iterable<string, array{int, bool}> */
     public static function actionCounts(): iterable
     {
-        yield 'at the limit' => [99, true];
-        yield 'over the limit' => [100, false];
+        yield 'at the limit' => [98, true];
+        yield 'over the limit' => [99, false];
     }
 
     #[DataProvider('actionCounts')]
