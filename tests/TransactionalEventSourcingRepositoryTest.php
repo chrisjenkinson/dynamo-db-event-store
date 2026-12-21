@@ -61,8 +61,13 @@ final class TransactionalEventSourcingRepositoryTest extends TestCase
     public function test_prepares_from_the_decorated_stream_and_commits_before_acknowledging_and_publishing(): void
     {
         $decorator = new class implements EventStreamDecorator {
+            /** @var DomainEventStream<DomainMessage> */
             public DomainEventStream $decorated;
 
+            /**
+             * @param DomainEventStream<DomainMessage> $eventStream
+             * @return DomainEventStream<DomainMessage>
+             */
             public function decorateForWrite(string $aggregateType, string $aggregateIdentifier, DomainEventStream $eventStream): DomainEventStream
             {
                 $messages = [];

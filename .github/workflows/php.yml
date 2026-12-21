@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    name: PHP ${{ matrix.php-version }}
+    name: PHP ${{ matrix.php-version }} / Broadway ${{ matrix.broadway }}
     runs-on: ubuntu-latest
     container: ubuntu:latest
     services:
@@ -21,6 +21,10 @@ jobs:
       fail-fast: false
       matrix:
         php-version: ['8.1', '8.2', '8.3', '8.4', '8.5']
+        broadway: ['2.4.0', '^3.0.0']
+        exclude:
+          - php-version: '8.1'
+            broadway: '^3.0.0'
     env:
       DYNAMODB_ENDPOINT: 'http://dynamodb-local:8000'
       AWS_ACCESS_KEY_ID: 'none'
@@ -48,12 +52,10 @@ jobs:
         uses: actions/cache@v6
         with:
           path: vendor
-          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.json') }}
-          restore-keys: |
-            ${{ runner.os }}-php-
+          key: ${{ runner.os }}-php-${{ matrix.php-version }}-broadway-${{ matrix.broadway }}-${{ hashFiles('**/composer.json') }}
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress
+        run: composer update --with 'broadway/broadway:${{ matrix.broadway }}' --prefer-dist --no-progress --no-interaction
 
       - name: Run phpunit
         run: composer run-script phpunit
