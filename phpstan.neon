@@ -1,5 +1,7 @@
 parameters:
 	level: 8
+	stubFiles:
+		- phpstan-broadway.stub
 	paths:
 		- src
 		- tests

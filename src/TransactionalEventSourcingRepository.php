@@ -7,6 +7,7 @@ namespace chrisjenkinson\DynamoDbEventStore;
 use AsyncAws\DynamoDb\ValueObject\TransactWriteItem;
 use Broadway\Domain\AggregateRoot;
 use Broadway\Domain\DomainEventStream;
+use Broadway\Domain\DomainMessage;
 use Broadway\EventHandling\EventBus;
 use Broadway\EventSourcing\AggregateFactory\AggregateFactory;
 use Broadway\EventSourcing\EventSourcingRepository;
@@ -29,7 +30,7 @@ final class TransactionalEventSourcingRepository implements Repository
         $this->repository = $this->repositoryFor($eventStore);
     }
 
-    public function load($id): AggregateRoot
+    public function load(mixed $id): AggregateRoot
     {
         return $this->repository->load($id);
     }
@@ -40,7 +41,7 @@ final class TransactionalEventSourcingRepository implements Repository
     }
 
     /**
-     * @param list<TransactWriteItem>|(callable(DomainEventStream): list<TransactWriteItem>) $actions
+     * @param list<TransactWriteItem>|(callable(DomainEventStream<DomainMessage>): list<TransactWriteItem>) $actions
      * @param (callable(): void)|null $onCommitted
      */
     public function saveWithTransaction(AggregateRoot $aggregate, array|callable $actions, ?callable $onCommitted = null): void
@@ -50,6 +51,7 @@ final class TransactionalEventSourcingRepository implements Repository
         $this->repositoryFor($store)->save($aggregate);
     }
 
+    /** @param EventStore<mixed> $store */
     private function repositoryFor(EventStore $store): EventSourcingRepository
     {
         return new EventSourcingRepository($store, $this->eventBus, $this->aggregateClass, $this->aggregateFactory, $this->eventStreamDecorators);

@@ -1,0 +1,9 @@
+<?php
+
+namespace Broadway\EventStore;
+
+// Broadway 2 accepts the same identifiers but lacks Broadway 3's template declaration.
+/** @template T of mixed */
+interface EventStore
+{
+}

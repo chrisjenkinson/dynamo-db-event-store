@@ -8,6 +8,7 @@ use Broadway\EventStore\EventStore;
 use Broadway\EventStore\Management\Criteria;
 use Broadway\EventStore\Management\EventStoreManagement;
 
+/** @extends EventStore<mixed> */
 interface DynamoDbEventStoreInterface extends EventStore, EventStoreManagement
 {
     public function createTable(): void;

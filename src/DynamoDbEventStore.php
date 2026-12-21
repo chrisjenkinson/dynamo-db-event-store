@@ -8,6 +8,7 @@ use AsyncAws\DynamoDb\DynamoDbClient;
 use AsyncAws\DynamoDb\Exception\TransactionCanceledException;
 use AsyncAws\DynamoDb\ValueObject\TransactWriteItem;
 use Broadway\Domain\DomainEventStream;
+use Broadway\Domain\DomainMessage;
 use Broadway\EventStore\EventStreamNotFoundException;
 use Broadway\EventStore\EventVisitor;
 use Broadway\EventStore\Exception\DuplicatePlayheadException;
@@ -27,6 +28,7 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
     ) {
     }
 
+    /** @return DomainEventStream<DomainMessage> */
     public function load($id): DomainEventStream
     {
         $id = (string) $id;
@@ -46,6 +48,7 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
         return new DomainEventStream($events);
     }
 
+    /** @return DomainEventStream<DomainMessage> */
     public function loadFromPlayhead($id, int $playhead): DomainEventStream
     {
         $id = (string) $id;
@@ -61,6 +64,7 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
         return new DomainEventStream($events);
     }
 
+    /** @param DomainEventStream<DomainMessage> $eventStream */
     public function append($id, DomainEventStream $eventStream): void
     {
         $this->appendWithTransaction($id, $eventStream, []);
@@ -68,6 +72,7 @@ final class DynamoDbEventStore implements DynamoDbEventStoreInterface
 
     /**
      * @param mixed $id
+     * @param DomainEventStream<DomainMessage> $eventStream
      * @param list<TransactWriteItem> $actions
      */
     public function appendWithTransaction($id, DomainEventStream $eventStream, array $actions): void
